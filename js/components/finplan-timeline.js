@@ -634,14 +634,36 @@ export class FinplanTimeline extends LitElement {
         `;
     }
 
+    /**
+     * Horizontal bounds [x0, x1] for a phase band rectangle.
+     *
+     * A plan runs through December of `finishAge` (and may start earlier than
+     * the first phase's nominal `triggerAge`), so the outer phase bands extend
+     * to enclose the full plotted curve (`_ageAtIndex(0)` .. `_ageAtIndex(lastIdx)`).
+     * That keeps the value line and area shading inside the phase rectangle
+     * rather than spilling past its right edge.
+     */
+    _phaseBandBounds(span, spans, series) {
+        const isFirst = span.index === 0;
+        const isLast = span.index === spans.length - 1;
+        const startAge = isFirst && series
+            ? Math.min(span.startAge, this._ageAtIndex(0))
+            : span.startAge;
+        const endAge = isLast && series
+            ? Math.max(span.endAge, this._ageAtIndex(series.lastIdx))
+            : span.endAge;
+        const x0 = this._ageToX(Math.max(startAge, this._timelineStartAge));
+        const x1 = this._ageToX(Math.min(endAge, this._timelineFinishAge));
+        return { x0, x1 };
+    }
+
     /** Phase background tints + headline labels (name + growth rate). */
     _svgPhaseBands(spans, series) {
         const parts = [];
         for (const span of spans) {
             const color = LifeEventType.color(span.event.type);
             const accent = LifeEventType.colorAccent(span.event.type);
-            const x0 = this._ageToX(Math.max(span.startAge, this._timelineStartAge));
-            const x1 = this._ageToX(Math.min(span.endAge, this._timelineFinishAge));
+            const { x0, x1 } = this._phaseBandBounds(span, spans, series);
             if (x1 - x0 < 4) continue;
 
             const isSelected = this.selectedIndex === span.index;
@@ -720,20 +742,34 @@ export class FinplanTimeline extends LitElement {
         if (curveIdxs[curveIdxs.length - 1] !== lastIdx) curveIdxs.push(lastIdx);
 
         const parts = [];
+        const clipDefs = [];
 
         // The fill runs between the curve and $0, which the scale always
         // contains (see _buildSeries) — not the bottom of the plot, which is
         // below zero whenever the series dips negative.
         const zeroY = Y(0).toFixed(1);
 
-        // Area fill per phase (clip the curve segment falling inside the phase)
+        // Area fill per phase, clipped to the matching rounded phase band rect
+        // so shading never pokes outside the band's edges or rounded corners.
         for (const span of spans) {
             const color = LifeEventType.color(span.event.type);
-            const i0 = this._indexForAgeFrac(Math.max(span.startAge, this._ageAtIndex(0)), lastIdx);
+            const i0 = span.index === 0
+                ? 0
+                : this._indexForAgeFrac(Math.max(span.startAge, this._ageAtIndex(0)), lastIdx);
             const i1 = span.index === spans.length - 1
                 ? lastIdx
                 : this._indexForAgeFrac(span.endAge, lastIdx);
             if (i1 <= i0) continue;
+
+            const { x0: bandX0, x1: bandX1 } = this._phaseBandBounds(span, spans, series);
+            if (bandX1 - bandX0 < 4) continue;
+            const clipId = `finplan-band-clip-${span.index}`;
+            clipDefs.push(svg`
+                <clipPath id=${clipId}>
+                    <rect x=${bandX0.toFixed(1)} y=${PAD_T - 14}
+                          width=${(bandX1 - bandX0).toFixed(1)} height=${BASE_Y - PAD_T + 14} rx="6"></rect>
+                </clipPath>
+            `);
 
             const seg = [];
             for (let i = i0; i <= i1; i += step) seg.push(pointAt(i));
@@ -742,8 +778,12 @@ export class FinplanTimeline extends LitElement {
             const x1 = this._ageToX(this._ageAtIndex(i1)).toFixed(1);
             parts.push(svg`
                 <path d="M${x0},${zeroY} L${seg.join(' L')} L${x1},${zeroY} Z"
-                      fill="${color}1F" stroke="none"></path>
+                      fill="${color}1F" stroke="none" clip-path="url(#${clipId})"></path>
             `);
+        }
+
+        if (clipDefs.length) {
+            parts.unshift(svg`<defs>${clipDefs}</defs>`);
         }
 
         // Zero gridline when the series crosses zero
