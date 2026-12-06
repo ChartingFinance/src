@@ -154,6 +154,7 @@ import {
 import { makeActiveTaxTable } from './globals.js';
 import { editingConfigFor } from './editing-env.js';
 import { applyAssetFormEdit } from './asset-edit.js';
+import { trackAssetAdded, trackAssetModified, trackAssetRemoved } from './analytics.js';
 
 /**
  * Bind assets to the editing config before the UI reads them.
@@ -1857,8 +1858,11 @@ function connectAssetListEvents() {
     });
 
     assetList.addEventListener('remove-asset', (ev) => {
-        assetList.modelAssets = bindForEditing(
-            assetList.modelAssets.filter(a => a !== ev.detail.modelAsset));
+        const removed = ev.detail.modelAsset;
+        const before = assetList.modelAssets || [];
+        const remaining = before.filter(a => a !== removed);
+        assetList.modelAssets = bindForEditing(remaining);
+        if (remaining.length < before.length) trackAssetRemoved(removed);
         calculate();
     });
 
@@ -1898,8 +1902,10 @@ function connectAssetFormModal() {
                 return;
             }
             assetList.modelAssets = bindForEditing([...(assetList.modelAssets || []), newAsset]);
+            trackAssetAdded(newAsset);
         } else if (mode === 'edit' && editingModelAsset) {
             applyAssetFormEdit(editingModelAsset, newAsset);
+            trackAssetModified(editingModelAsset);
             editingModelAsset = null;
         }
         calculate();
@@ -1972,6 +1978,7 @@ function connectFundingModal() {
         const { mode, ...fundingConfig } = ev.detail;
         asset.fundingConfig = fundingConfig;
         assetList.modelAssets = bindForEditing([...(assetList.modelAssets || []), asset]);
+        trackAssetAdded(asset);
 
         // Chain: if down payment, open pre-filled mortgage form for the remaining balance
         if (asset.fundingConfig.purchaseType === 'downPayment') {
